@@ -1,0 +1,14 @@
+pytest
+pytest-asyncio
+requests
+supabase
+fastapi
+uvicorn
+httpx
+pydantic
+email-validator
+rich
+pypdf
+jinja2
+python-multipart
+pyyaml

@@ -71,34 +71,41 @@ CREATE INDEX IF NOT EXISTS idx_ideas_tags ON ideas USING GIN(tags);
 CREATE INDEX IF NOT EXISTS idx_projects_created_at ON projects(created_at DESC);
 
 -- 6. Row-Level Security (RLS) Policies
--- Enables safe direct access from a static GitHub.io frontend using Supabase's anon public key.
+-- The static frontend uses the public anon key to read and submit ideas.
+-- Updates/deletes are intentionally denied for anon/authenticated roles; the
+-- autonomous builders use the service_role key, which bypasses RLS.
 ALTER TABLE ideas ENABLE ROW LEVEL SECURITY;
 ALTER TABLE projects ENABLE ROW LEVEL SECURITY;
 
--- Allow public read access (for your personal dashboard)
+DROP POLICY IF EXISTS "Allow public read on ideas" ON ideas;
 CREATE POLICY "Allow public read on ideas"
     ON ideas FOR SELECT
     TO anon, authenticated
     USING (true);
 
--- Allow public insert (for submitting new ideas from your github.io page)
+DROP POLICY IF EXISTS "Allow public insert on ideas" ON ideas;
 CREATE POLICY "Allow public insert on ideas"
     ON ideas FOR INSERT
     TO anon, authenticated
-    WITH CHECK (true);
+    WITH CHECK (
+        status = 'pending'
+        AND priority IN ('low', 'normal', 'high', 'urgent')
+        AND project_id IS NULL
+        AND github_repo_url IS NULL
+        AND agent_notes IS NULL
+        AND feasibility_score IS NULL
+        AND COALESCE(array_length(urls, 1), 0) <= 20
+        AND COALESCE(array_length(tags, 1), 0) <= 20
+    );
 
--- Allow public read on projects
+DROP POLICY IF EXISTS "Allow public read on projects" ON projects;
 CREATE POLICY "Allow public read on projects"
     ON projects FOR SELECT
     TO anon, authenticated
     USING (true);
 
--- Allow update only for pipeline automation (Hermes / Cline or authenticated user)
-CREATE POLICY "Allow updates on ideas"
-    ON ideas FOR UPDATE
-    TO anon, authenticated
-    USING (true)
-    WITH CHECK (true);
+-- No UPDATE or DELETE policy for anon/authenticated: only service_role can
+-- change pipeline state, repository URLs and notes.
 
 -- 7. Seed Initial Sample Idea (for immediate verification)
 INSERT INTO ideas (title, raw_content, urls, tags, status, priority)
