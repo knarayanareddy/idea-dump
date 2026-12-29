@@ -106,43 +106,33 @@ async function initApp() {
   renderApp();
 }
 
-// Default Supabase project credentials for idea-dump
-const SUPABASE_DEFAULT_URL = 'https://akvklicuxnpgunivmrvo.supabase.co';
-const SUPABASE_DEFAULT_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFrdmtsaWN1eG5wZ3VuaXZtcnZvIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTA1MzMzNDQsImV4cCI6MjEwNjEwOTM0NH0.tNq04eaZjzkFUmiABQhZ9Rwpcky1vgUdukRjvV6DZvo';
-
 function loadSavedConfig() {
   try {
-    let url = SUPABASE_DEFAULT_URL;
-    let key = SUPABASE_DEFAULT_ANON_KEY;
-
     const raw = localStorage.getItem(STATE.configKey);
     if (raw) {
       const config = JSON.parse(raw);
-      if (config.mode === 'demo') {
-        // Explicitly requested demo mode
-        STATE.isDemoMode = true;
-        updateConnectionBadge(false);
+      if (
+        config.mode !== 'demo' &&
+        typeof config.url === 'string' &&
+        typeof config.key === 'string' &&
+        config.url &&
+        config.key &&
+        window.supabase
+      ) {
+        STATE.supabase = window.supabase.createClient(config.url, config.key);
+        STATE.isDemoMode = false;
+        updateConnectionBadge(true);
+        DOM.supabaseUrlInput.value = config.url;
+        DOM.supabaseKeyInput.value = config.key;
         return;
       }
-      if (config.url && config.key) {
-        url = config.url;
-        key = config.key;
-      }
-    }
-
-    if (url && key && window.supabase) {
-      STATE.supabase = window.supabase.createClient(url, key);
-      STATE.isDemoMode = false;
-      updateConnectionBadge(true);
-      DOM.supabaseUrlInput.value = url;
-      DOM.supabaseKeyInput.value = key;
-      return;
     }
   } catch (err) {
     console.error('Config load error:', err);
   }
 
-  // Fallback to Demo Mode if client cannot be created
+  // No saved configuration: start in Demo Mode (Local Storage).
+  STATE.supabase = null;
   STATE.isDemoMode = true;
   updateConnectionBadge(false);
 }
@@ -277,10 +267,24 @@ function resetForm() {
   DOM.tagChips.forEach(chip => chip.classList.remove('active'));
 }
 
+function sanitizeUrl(raw) {
+  try {
+    const parsed = new URL(String(raw), window.location.href);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return parsed.href;
+  } catch (e) {
+    return null;
+  }
+}
+
 function extractUrlsFromText(text) {
   const urlRegex = /(https?:\/\/[^\s]+)/g;
   const matches = text.match(urlRegex);
-  return matches ? matches.map(u => u.replace(/[.,;:)]$/, '')) : [];
+  if (!matches) return [];
+  return matches
+    .map(u => u.replace(/[.,;:)]$/, ''))
+    .map(sanitizeUrl)
+    .filter(Boolean);
 }
 
 // -----------------------------------------------------------------------------
@@ -331,19 +335,24 @@ function renderFeed() {
           <line x1="8" y1="12" x2="16" y2="12"></line>
         </svg>
         <p>No ideas matching current filter or search.</p>
-        <button class="btn btn-secondary btn-sm" onclick="clearFilters()">Reset Filters</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="reset-filters-btn">Reset Filters</button>
       </div>
     `;
+    const resetBtn = document.getElementById('reset-filters-btn');
+    if (resetBtn) resetBtn.addEventListener('click', clearFilters);
     return;
   }
 
   DOM.ideasFeed.innerHTML = filtered.map(idea => renderIdeaCard(idea)).join('');
 }
 
+const ALLOWED_STATUSES = ['pending', 'researching', 'spec_ready', 'built', 'archived'];
+
 function renderIdeaCard(idea) {
-  const status = idea.status || 'pending';
-  const statusClass = `status-${status.toLowerCase()}`;
-  const statusLabel = status.toUpperCase();
+  const rawStatus = String(idea.status || 'pending').toLowerCase();
+  const status = ALLOWED_STATUSES.includes(rawStatus) ? rawStatus : 'pending';
+  const statusClass = `status-${status}`;
+  const statusLabel = escapeHtml(status.toUpperCase());
 
   // Format date
   const createdDate = idea.created_at ? new Date(idea.created_at) : new Date();
@@ -354,7 +363,7 @@ function renderIdeaCard(idea) {
   const dayOfWeek = idea.day_of_week || createdDate.toLocaleDateString('en-US', { weekday: 'long' });
 
   // URLs
-  const urls = idea.urls || [];
+  const urls = (Array.isArray(idea.urls) ? idea.urls : []).map(sanitizeUrl).filter(Boolean);
   const urlsHtml = urls.length ? `
     <div class="card-links-list">
       ${urls.map(url => `
@@ -364,7 +373,7 @@ function renderIdeaCard(idea) {
             <polyline points="15 3 21 3 21 9"></polyline>
             <line x1="10" y1="14" x2="21" y2="3"></line>
           </svg>
-          <span>${cleanUrlDisplay(url)}</span>
+          <span>${escapeHtml(cleanUrlDisplay(url))}</span>
         </a>
       `).join('')}
     </div>
@@ -381,21 +390,22 @@ function renderIdeaCard(idea) {
   ` : '';
 
   // Built repo banner
-  const builtBannerHtml = idea.github_repo_url ? `
+  const repoUrl = sanitizeUrl(idea.github_repo_url);
+  const builtBannerHtml = repoUrl ? `
     <div class="built-project-box">
       <div>
         <div class="built-title">✓ Shipped on GitHub</div>
-        <div style="font-size: 0.75rem; color: var(--text-dim);">${escapeHtml(idea.github_repo_url)}</div>
+        <div style="font-size: 0.75rem; color: var(--text-dim);">${escapeHtml(repoUrl)}</div>
       </div>
-      <a href="${escapeHtml(idea.github_repo_url)}" target="_blank" rel="noopener noreferrer" class="built-btn">Open Repo →</a>
+      <a href="${escapeHtml(repoUrl)}" target="_blank" rel="noopener noreferrer" class="built-btn">Open Repo →</a>
     </div>
   ` : '';
 
   return `
-    <article class="idea-card" data-id="${idea.id}">
+    <article class="idea-card" data-id="${escapeHtml(idea.id)}">
       <div class="idea-card-header">
         <h3 class="idea-title">${escapeHtml(idea.title || 'Untitled Idea')}</h3>
-        <span class="status-badge ${statusClass}">${statusLabel}</span>
+        <span class="status-badge ${escapeHtml(statusClass)}">${statusLabel}</span>
       </div>
 
       <div class="idea-meta">
@@ -432,13 +442,13 @@ function escapeHtml(str) {
     .replace(/'/g, '&#039;');
 }
 
-window.clearFilters = function() {
+function clearFilters() {
   STATE.activeFilter = 'all';
   STATE.searchQuery = '';
   DOM.searchInput.value = '';
   DOM.filterTabs.forEach(t => t.classList.toggle('active', t.dataset.filter === 'all'));
   renderFeed();
-};
+}
 
 // -----------------------------------------------------------------------------
 // Event Handlers & Micro-Interactions
@@ -529,16 +539,17 @@ function setupEventListeners() {
     const url = DOM.supabaseUrlInput.value.trim();
     const key = DOM.supabaseKeyInput.value.trim();
 
-    if (!url || !key) {
-      showToast('Please provide both Project URL and Anon Key', 'error');
+    const safeUrl = sanitizeUrl(url);
+    if (!safeUrl || !safeUrl.startsWith('https://') || !key) {
+      showToast('Please provide an https Supabase Project URL and anon key', 'error');
       return;
     }
 
     try {
       if (window.supabase) {
-        STATE.supabase = window.supabase.createClient(url, key);
+        STATE.supabase = window.supabase.createClient(safeUrl, key);
         STATE.isDemoMode = false;
-        localStorage.setItem(STATE.configKey, JSON.stringify({ url, key }));
+        localStorage.setItem(STATE.configKey, JSON.stringify({ url: safeUrl, key }));
         updateConnectionBadge(true);
         DOM.configModal.classList.add('hidden');
         showToast('Connected to Supabase PostgreSQL!', 'success');
@@ -572,48 +583,55 @@ function addUrlFromInput() {
     urlToAdd = 'https://' + urlToAdd;
   }
 
-  try {
-    new URL(urlToAdd);
-    if (!STATE.stagedUrls.includes(urlToAdd)) {
-      STATE.stagedUrls.push(urlToAdd);
-      renderStagedUrls();
-    }
-    DOM.linkInput.value = '';
-  } catch (err) {
-    showToast('Please enter a valid URL', 'error');
+  const safeUrl = sanitizeUrl(urlToAdd);
+  if (!safeUrl) {
+    showToast('Please enter a valid http(s) URL', 'error');
+    return;
   }
+  if (!STATE.stagedUrls.includes(safeUrl)) {
+    STATE.stagedUrls.push(safeUrl);
+    renderStagedUrls();
+  }
+  DOM.linkInput.value = '';
 }
 
 function renderStagedUrls() {
   DOM.urlChips.innerHTML = STATE.stagedUrls.map((url, idx) => `
     <span class="chip-item">
-      <span>${cleanUrlDisplay(url)}</span>
-      <button type="button" class="chip-remove" onclick="removeStagedUrl(${idx})">&times;</button>
+      <span>${escapeHtml(cleanUrlDisplay(url))}</span>
+      <button type="button" class="chip-remove" data-url-index="${idx}" aria-label="Remove link">&times;</button>
     </span>
   `).join('');
+  DOM.urlChips.querySelectorAll('.chip-remove').forEach(btn => {
+    btn.addEventListener('click', () => removeStagedUrl(Number(btn.dataset.urlIndex)));
+  });
 }
 
-window.removeStagedUrl = function(index) {
+function removeStagedUrl(index) {
+  if (!Number.isInteger(index) || index < 0 || index >= STATE.stagedUrls.length) return;
   STATE.stagedUrls.splice(index, 1);
   renderStagedUrls();
-};
+}
 
 function renderActiveTags() {
   DOM.activeTags.innerHTML = Array.from(STATE.stagedTags).map(tag => `
     <span class="chip-item">
       <span>#${escapeHtml(tag)}</span>
-      <button type="button" class="chip-remove" onclick="removeStagedTag('${escapeHtml(tag)}')">&times;</button>
+      <button type="button" class="chip-remove" data-remove-tag="${escapeHtml(tag)}" aria-label="Remove tag">&times;</button>
     </span>
   `).join('');
+  DOM.activeTags.querySelectorAll('.chip-remove').forEach(btn => {
+    btn.addEventListener('click', () => removeStagedTag(btn.dataset.removeTag));
+  });
 }
 
-window.removeStagedTag = function(tag) {
+function removeStagedTag(tag) {
   STATE.stagedTags.delete(tag);
   DOM.tagChips.forEach(chip => {
     if (chip.dataset.tag === tag) chip.classList.remove('active');
   });
   renderActiveTags();
-};
+}
 
 function showToast(message, type = 'success') {
   const toast = document.createElement('div');

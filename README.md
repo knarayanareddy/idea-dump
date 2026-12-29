@@ -37,11 +37,8 @@ A high-volume idea ingestion stream and daily autonomous project factory. Dump r
 
 ## 1. Quick Start: Local Testing
 
-Open `index.html` in your browser:
-```bash
-open /Users/macbookpro/.gemini/antigravity-ide/scratch/idea-dump/index.html
-```
-The app runs immediately in **Demo Mode (Local Storage)**. You can dump ideas, attach links, add tags, and test the filters with zero setup.
+Open `index.html` in your browser (for example `python3 -m http.server 8080` and visit `http://127.0.0.1:8080`).
+The app runs immediately in **Demo Mode (Local Storage)**. You can dump ideas, attach links, add tags, and test the filters with zero setup. No Supabase URL or key is bundled in the source; click **Connect DB** and enter your own project values to sync. The values stay in this browser's `localStorage` and are sent only to your Supabase project.
 
 ---
 
@@ -63,7 +60,7 @@ The app runs immediately in **Demo Mode (Local Storage)**. You can dump ideas, a
 1. Create a new GitHub repository (e.g. `idea-dump` or your personal user page `username.github.io`).
 2. Push this folder:
    ```bash
-   cd /Users/macbookpro/.gemini/antigravity-ide/scratch/idea-dump
+   cd idea-dump
    git init
    git add .
    git commit -m "feat: initial idea-dump dashboard and supabase schema"
@@ -78,7 +75,7 @@ The app runs immediately in **Demo Mode (Local Storage)**. You can dump ideas, a
 
 * **`ideas`**: Stores every raw entry with auto-computed `day_of_week`, extracted `urls`, `tags`, and pipeline status (`pending`, `researching`, `spec_ready`, `built`, `archived`).
 * **`projects`**: Tracks the GitHub repositories created daily by Hermes & Cline, linking back to `source_idea_ids`.
-* **RLS Policies**: Fully configured so your static `github.io` page can read and insert safely using the public anon key without backend servers.
+* **RLS Policies**: The static page can read ideas and insert new `pending` ideas with the public anon key. Updates and deletes are not allowed for anon/authenticated roles; the builders use the service_role key, which bypasses RLS. Re-run `schema.sql` on an existing project to apply the current policy set.
 
 ---
 
@@ -116,3 +113,13 @@ normalized title *and* URL overlap, then inserted in batches of 25 via
 exponential backoff on 429/5xx and network errors. The staging artifact is
 written to `scratch/hackathon_ideas_150.json`; logs go to
 `~/.hermes/idea-dump/log/ingest.log`.
+
+---
+
+## 6. Security & Checks
+
+* No Supabase credentials are committed. Use **Connect DB** in the UI or local `~/.hermes/idea-dump/keys.env` for the Python builders. If your project key was ever committed or shared, rotate the Supabase anon and service_role keys.
+* Links in the UI are limited to `http:`/`https:`, dynamic text is HTML-escaped, and a Content-Security-Policy restricts scripts to the page and jsDelivr.
+* RLS allows public reads and inserts of `pending` ideas only; updates/deletes require the service_role key.
+* Agent workflows validate numeric inputs, avoid direct shell interpolation of workflow inputs, pin GitHub Actions by SHA, and use least-privilege permissions.
+* Local checks: `python3 -m compileall -q daily_builder.py spec_builder.py ingest_hackathon_ideas.py scripts/notify_telegram.py` and `python3 -m unittest discover -s tests -v`. CI runs the same checks on pushes and pull requests.
